@@ -44,7 +44,7 @@
     const found=match(text); choices.replaceChildren();
     if(found.length===1){status.textContent='Opening '+found[0].tile.querySelector('.title').textContent+'...';window.location.assign(found[0].tile.href);return;}
     if(found.length>1){status.textContent='Which app did you mean? Tap one:';found.forEach(({tile})=>{const a=document.createElement('a');a.href=tile.href;a.textContent=tile.querySelector('.title').textContent;a.style.display='block';a.style.padding='10px 0';choices.append(a);});return;}
-    status.textContent='I could not match that name. Try again, type a name, or tap an app below.';
+    status.textContent='I could not match that name. Still listening; say another app name, or type a name below.';
   }
   document.getElementById('manual-form').addEventListener('submit',e=>{e.preventDefault();select(document.getElementById('manual').value);});
   const Speech=window.SpeechRecognition||window.webkitSpeechRecognition;
@@ -60,9 +60,9 @@
     navigator.permissions.query({name:'microphone'}).then(p=>{showPermission(p.state);p.onchange=()=>showPermission(p.state);}).catch(()=>showPermission('unknown'));
   }
   if(!Speech){button.disabled=true;status.textContent='Voice cannot start here.'+fallback;return;}
-  let active=false, recognition=null, retry=null, failures=0, generation=0;
+  let active=false, recognition=null, retry=null, watchdog=null, failures=0, generation=0;
   function stopListening(message){
-    active=false;generation++;clearTimeout(retry);button.textContent='🎤 Tap to speak';
+    active=false;generation++;clearTimeout(retry);clearTimeout(watchdog);button.textContent='🎤 Tap to speak';
     if(recognition){try{recognition.abort();}catch(e){} recognition=null;}
     status.textContent=message;
   }
@@ -71,17 +71,27 @@
     clearTimeout(retry);
     retry=setTimeout(()=>startRecognition(id),Math.min(8000,500*Math.pow(2,Math.min(failures,4))));
   }
+  function requestRestart(r,id){
+    if(!active||id!==generation||recognition!==r)return;
+    try{r.stop();}catch(e){try{r.abort();}catch(ignore){}}
+    clearTimeout(watchdog);
+    watchdog=setTimeout(()=>{
+      if(active&&id===generation&&recognition===r){
+        try{r.abort();}catch(e){} recognition=null;scheduleRestart(id);
+      }
+    },1500);
+  }
   function startRecognition(id){
     if(!active||id!==generation)return;
     try{
       const r=new Speech();recognition=r;r.lang='en-US';r.continuous=true;r.interimResults=false;r.maxAlternatives=1;
-      r.onstart=()=>{if(id===generation && active)status.textContent='Listening. Tap Stop listening when finished.';};
+      r.onstart=()=>{if(id===generation && active && !document.getElementById('heard').textContent)status.textContent='Listening. Tap Stop listening when finished.';};
       r.onresult=e=>{
         if(!active||id!==generation)return;
         failures=0;
         for(let i=e.resultIndex||0;i<e.results.length;i++){
           if(e.results[i].isFinal===false)continue;
-          const heard=e.results[i][0].transcript;document.getElementById('heard').textContent='Heard: '+heard;select(heard);break;
+          const heard=e.results[i][0].transcript;document.getElementById('heard').textContent='Heard: '+heard;select(heard); if(match(heard).length!==1)requestRestart(r,id);break;
         }
       };
       r.onerror=e=>{
@@ -93,10 +103,11 @@
         }
         failures++;
         status.textContent='Speech recognition error: '+code+'. Trying to listen again.'+fallback;
+        requestRestart(r,id);
       };
       r.onend=()=>{
         if(!active||id!==generation)return;
-        recognition=null;scheduleRestart(id);
+        clearTimeout(watchdog);recognition=null;scheduleRestart(id);
       };
       r.start();
     }catch(e){
