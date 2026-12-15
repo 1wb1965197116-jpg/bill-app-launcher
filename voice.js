@@ -60,28 +60,58 @@
     navigator.permissions.query({name:'microphone'}).then(p=>{showPermission(p.state);p.onchange=()=>showPermission(p.state);}).catch(()=>showPermission('unknown'));
   }
   if(!Speech){button.disabled=true;status.textContent='Voice cannot start here.'+fallback;return;}
-  button.addEventListener('click',()=>{
-    button.disabled=true;status.textContent='Starting speech recognition...';choices.replaceChildren();
-    let recognition, timer;
-    let gotResult=false, gotError=false, timedOut=false;
-    try {
-      recognition=new Speech();recognition.lang='en-US';recognition.interimResults=false;recognition.maxAlternatives=1;
-      recognition.onstart=()=>{status.textContent='Speech recognition started. Listening...';};
-      recognition.onresult=e=>{gotResult=true;clearTimeout(timer);const heard=e.results[0][0].transcript;document.getElementById('heard').textContent='Heard: '+heard;select(heard);};
-      recognition.onerror=e=>{
-        gotError=true;clearTimeout(timer);
-        const code=e.error || 'unknown';
-        if(code==='not-allowed')permission.textContent='Microphone or speech permission was denied or blocked by the browser.';
-        status.textContent='Speech recognition error: '+code+'.'+fallback;
+  let active=false, recognition=null, retry=null, failures=0, generation=0;
+  function stopListening(message){
+    active=false;generation++;clearTimeout(retry);button.textContent='🎤 Tap to speak';
+    if(recognition){try{recognition.abort();}catch(e){} recognition=null;}
+    status.textContent=message;
+  }
+  function scheduleRestart(id){
+    if(!active||id!==generation)return;
+    clearTimeout(retry);
+    retry=setTimeout(()=>startRecognition(id),Math.min(8000,500*Math.pow(2,Math.min(failures,4))));
+  }
+  function startRecognition(id){
+    if(!active||id!==generation)return;
+    try{
+      const r=new Speech();recognition=r;r.lang='en-US';r.continuous=true;r.interimResults=false;r.maxAlternatives=1;
+      r.onstart=()=>{if(id===generation && active)status.textContent='Listening. Tap Stop listening when finished.';};
+      r.onresult=e=>{
+        if(!active||id!==generation)return;
+        failures=0;
+        for(let i=e.resultIndex||0;i<e.results.length;i++){
+          if(e.results[i].isFinal===false)continue;
+          const heard=e.results[i][0].transcript;document.getElementById('heard').textContent='Heard: '+heard;select(heard);break;
+        }
       };
-      recognition.onend=()=>{clearTimeout(timer);button.disabled=false;if(!gotResult&&!gotError&&!timedOut)status.textContent='Speech recognition ended without a result. The browser did not report a reason.'+fallback;};
-      recognition.start();
-      timer=setTimeout(()=>{
-        if(!gotResult&&!gotError){timedOut=true;status.textContent='No speech result or error was received. The browser did not report why.'+fallback;button.disabled=false;try{recognition.abort();}catch(e){}}
-      },15000);
-    } catch(e){
-      clearTimeout(timer);button.disabled=false;
-      status.textContent='Speech recognition could not start. Error: '+(e.name||'unknown')+'.'+fallback;
+      r.onerror=e=>{
+        if(!active||id!==generation)return;
+        const code=e.error||'unknown';
+        if(code==='not-allowed'||code==='service-not-allowed'){
+          permission.textContent='Microphone or speech permission was denied or blocked by the browser.';
+          stopListening('Speech recognition error: '+code+'. Permission is needed. Tap to try again.'+fallback);return;
+        }
+        failures++;
+        status.textContent='Speech recognition error: '+code+'. Trying to listen again.'+fallback;
+      };
+      r.onend=()=>{
+        if(!active||id!==generation)return;
+        recognition=null;scheduleRestart(id);
+      };
+      r.start();
+    }catch(e){
+      if(!active||id!==generation)return;
+      failures++;
+      status.textContent='Speech recognition could not start: '+(e.name||'unknown')+'. Trying again.'+fallback;
+      scheduleRestart(id);
     }
+  }
+  button.addEventListener('click',()=>{
+    if(active){stopListening('Listening stopped.'+fallback);return;}
+    active=true;failures=0;generation++;button.textContent='Stop listening';choices.replaceChildren();
+    status.textContent='Starting speech recognition...';startRecognition(generation);
+  });
+  document.addEventListener('visibilitychange',()=>{
+    if(document.hidden&&active)stopListening('Listening paused because the launcher is not active. Tap to speak when you return.'+fallback);
   });
 })();
